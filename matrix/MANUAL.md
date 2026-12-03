@@ -40,15 +40,15 @@ USB is at the top. The left column runs down the left header, and the right colu
     B2            GP5  |   2W   |  GP28  free, ADC2
                   GND  |        |  GND
     A             GP6  |        |  GP27  microphone, ADC1
-    B             GP7  |        |  GP26  green C, ADC0
+    B             GP7  |        |  GP26  blue C, ADC0
     C             GP8  |        |  RUN
-    D             GP9  |        |  GP22  blue C
+    D             GP9  |        |  GP22  green C
     E             GP10 |        |  GND
-                  GND  |        |  GP21  orange C
-    CLK           GP11 |        |  GP20  yellow C
+                  GND  |        |  GP21  yellow C
+    CLK           GP11 |        |  GP20  orange C
     LAT           GP12 |        |  GP19  red C
-    OE            GP13 |        |  GND
-                  GND  |        |  GP18  encoder click
+    OE            GP13 |        |  GP18  encoder click
+                  GND  |        |  GND
     SDA OLED+MPU  GP14 |        |  GP17  encoder A
     SCL OLED+MPU  GP15 |        |  GP16  encoder B
 ```
@@ -102,6 +102,10 @@ A glass phrase fills over 3 seconds and sways a little. A coloured stroke sits o
 XYLO slides in from the left. SCOPE grows out of the centre. The two words sit one above the other in the middle of the panel. Both have landed after about 1.2 seconds. The letters are 28 pixels tall on one panel and stay one pixel clear of the border. On four panels they keep that same share of the square. XYLO is blocky, with straight edges. SCOPE has rounded edges. Both words are the same height. XYLO is red, yellow, green, then blue. SCOPE is chrome. A rainbow of seven colours chases the border for 2 seconds. The border is one pixel wide, and both words fill while the rainbow runs. A small pop follows, and a gold shine sweeps the whole panel from the top left to the bottom right. The rainbow border then locks and holds. The letters fly toward the camera in about a third of a second, and the saved pattern fades in over 2 seconds.
 
 Red skips the intro at any moment, including the fade. The saved pattern appears on the next frame, already running. After the intro, red pauses the picture again. The other buttons and the encoder wait until the intro ends. The OLED yellow band reads XYLOSCOPE for the whole intro.
+
+## Serial
+
+USB serial prints a line when a control changes. A press prints the colour. Letting go prints that colour and the word up. Each change on encoder A or B prints `enc a` or `enc b`. The click prints `enc click`, and `enc click up` when it is released.
 
 ## Shared controls
 

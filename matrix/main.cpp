@@ -35,15 +35,15 @@
 // Button C goes to the GPIO and NO goes to ground.
 // Any button, the encoder click, and a turn of the encoder wake the matrix and the OLED.
 // Red GP19 pauses. From a full stop it runs again at full speed.
-// Orange GP21 adds a diagonal mirror to the current pattern. The sixth press clears that pattern's lines.
+// Orange GP20 adds a diagonal mirror to the current pattern. The sixth press clears that pattern's lines.
 // Holding orange turns that new line about the centre until it is released.
-// Yellow GP20 adds a round mirror. The eighth press clears that pattern's circles.
+// Yellow GP21 adds a round mirror. The eighth press clears that pattern's circles.
 // Holding yellow grows that new circle up to 40 percent of the panel, then back to empty, and repeats until it is released.
 // A line runs near a corner-to-corner diagonal and misses the centre. The smaller side shows the other side reflected.
 // A new circle covers 1 to 10 percent of the panel. Its inside shows the pixels outside the rim, folded in.
 // At double speed the picture pulses, then falls off the bottom and fades back in at full speed.
-// Green GP26 turns 5 degrees clockwise. A hold spins it.
-// Blue GP22 shifts the hue by a fifth of a turn, and a hold spins it, except on settings. The shift lasts until the pattern changes.
+// Green GP22 turns 5 degrees clockwise. A hold spins it.
+// Blue GP26 shifts the hue by a fifth of a turn, and a hold spins it, except on settings. The shift lasts until the pattern changes.
 // On flow field, green starts and stops the microphone. Listening starts on. Yellow still adds a circle there.
 // On loop, green runs the generations from full speed up to double and back down again while it is held.
 // On settings, blue moves to the next value. Elsewhere blue shifts the hue. Orange and yellow stay quiet there.
@@ -77,6 +77,8 @@
 // cmake --build build
 // Hold BOOTSEL and copy build/matrix.uf2 to the RP2350 drive.
 // USB serial is /dev/cu.usbmodem*.
+// A press prints the colour. Letting go prints that colour and up.
+// Encoder A and B print enc a and enc b on each change. The click prints enc click, and enc click up when it is released.
 //
 // A function or variable marked static is private to this file. main is the program entry.
 
@@ -93,6 +95,7 @@
 #include "hardware/sync.h"
 #include "pico/flash.h"
 #include "pico/multicore.h"
+#include "pico/stdio_usb.h"
 #include "pico/stdlib.h"
 
 #include "hub75.hpp"
@@ -155,10 +158,10 @@ constexpr int DBL_DEFAULT_MS = 400;
 constexpr int DBL_CHOICE_COUNT = (DBL_MAX_MS - DBL_MIN_MS) / DBL_STEP_MS + 1;
 
 constexpr int PIN_RED = 19;
-constexpr int PIN_YELLOW = 20;
-constexpr int PIN_ORANGE = 21;
-constexpr int PIN_BLUE = 22;
-constexpr int PIN_GREEN = 26;
+constexpr int PIN_ORANGE = 20;
+constexpr int PIN_YELLOW = 21;
+constexpr int PIN_GREEN = 22;
+constexpr int PIN_BLUE = 26;
 constexpr int PIN_ENC_A = 17;
 constexpr int PIN_ENC_B = 16;
 constexpr int PIN_ENC_CLICK = 18;
@@ -1603,13 +1606,88 @@ static void apply_mirrors(uint8_t *pixels) {
     std::memcpy(pixels, turned, (size_t)PANEL_PIXELS * 3);
 }
 
+// The encoder interrupt records the pin name. Printing here would stall the quadrature count.
+struct IoNote {
+    const char *name;
+    bool up;
+};
+
+constexpr int IO_LOG_CAP = 128;
+static IoNote io_log[IO_LOG_CAP];
+static volatile uint32_t io_log_head = 0;
+static volatile uint32_t io_log_tail = 0;
+static bool io_button_down[BUTTON_COUNT];
+static bool io_click_down = false;
+
+static void io_enqueue(const char *name, bool up) {
+    uint32_t irq = save_and_disable_interrupts();
+    uint32_t next = (io_log_head + 1) % IO_LOG_CAP;
+    if (next != io_log_tail) {
+        io_log[io_log_head].name = name;
+        io_log[io_log_head].up = up;
+        io_log_head = next;
+    }
+    restore_interrupts(irq);
+}
+
+static void io_flush() {
+    if (!stdio_usb_connected()) {
+        uint32_t irq = save_and_disable_interrupts();
+        io_log_tail = io_log_head;
+        restore_interrupts(irq);
+        return;
+    }
+    while (true) {
+        uint32_t irq = save_and_disable_interrupts();
+        if (io_log_tail == io_log_head) {
+            restore_interrupts(irq);
+            break;
+        }
+        IoNote note = io_log[io_log_tail];
+        io_log_tail = (io_log_tail + 1) % IO_LOG_CAP;
+        restore_interrupts(irq);
+        if (note.up) {
+            printf("%s up\n", note.name);
+        } else {
+            printf("%s\n", note.name);
+        }
+    }
+}
+
+static void io_watch_init() {
+    for (int i = 0; i < BUTTON_COUNT; ++i) {
+        io_button_down[i] = gpio_get(buttons[i].gpio) == 0;
+    }
+    io_click_down = gpio_get(PIN_ENC_CLICK) == 0;
+}
+
+static void io_watch() {
+    for (int i = 0; i < BUTTON_COUNT; ++i) {
+        bool down = gpio_get(buttons[i].gpio) == 0;
+        if (down == io_button_down[i]) {
+            continue;
+        }
+        io_button_down[i] = down;
+        io_enqueue(buttons[i].name, !down);
+    }
+    bool click = gpio_get(PIN_ENC_CLICK) == 0;
+    if (click != io_click_down) {
+        io_click_down = click;
+        io_enqueue("enc click", !click);
+    }
+}
+
 static void enc_isr(uint gpio, uint32_t events) {
-    (void)gpio;
     (void)events;
     int state = (gpio_get(PIN_ENC_A) << 1) | gpio_get(PIN_ENC_B);
     int previous = enc_state;
     enc_counts += ENC_TABLE[(previous << 2) | state];
     enc_state = state;
+    if (gpio == (uint)PIN_ENC_A) {
+        io_enqueue("enc a", false);
+    } else if (gpio == (uint)PIN_ENC_B) {
+        io_enqueue("enc b", false);
+    }
 }
 
 static int take_detents() {
@@ -2319,6 +2397,7 @@ int main() {
     environment_set_imu_sens(settings.imu);
     setup_buttons();
     setup_encoder();
+    io_watch_init();
     if (!oled_init()) {
         printf("oled not found\n");
     }
@@ -2345,6 +2424,8 @@ int main() {
         }
 
         uint32_t now = to_ms_since_boot(started);
+        io_watch();
+        io_flush();
         bool playing = intro_active();
         if (playing) {
             hold_intro(now);
