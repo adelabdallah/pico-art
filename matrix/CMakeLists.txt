@@ -26,6 +26,10 @@ project(matrix C CXX ASM)
 
 pico_sdk_init()
 
+# 266 MHz with the default divider of 2 clocks the flash at 133 MHz. Divider 4 keeps that near 66 MHz.
+# The stage is embedded so startup and a settings erase both use it.
+target_compile_definitions(bs2_default PRIVATE PICO_FLASH_SPI_CLKDIV=4)
+
 set(HUB75_DIR ${CMAKE_CURRENT_LIST_DIR}/third_party/waveshare/src)
 
 add_executable(matrix
@@ -75,6 +79,7 @@ else()
 endif()
 
 target_compile_definitions(matrix PRIVATE
+    PICO_EMBED_XIP_SETUP=1
     USE_PICO_GRAPHICS=false
     MATRIX_PANEL_WIDTH=64
     MATRIX_PANEL_HEIGHT=64

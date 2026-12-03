@@ -44,11 +44,101 @@ static bool awake = true;
 static uint32_t sleep_at = 0;
 // Five quiet minutes until the settings page chooses another timeout.
 static uint32_t idle_ms = 5 * 60 * 1000;
+static uint32_t link_at = 0;
+static int contrast_percent = 100;
+constexpr uint32_t LINK_RETRY_MS = 1000;
 
 static bool write_cmd(uint8_t command) {
     uint8_t buf[2] = {0x00, command};
     int wrote = i2c_write_timeout_us(i2c1, OLED_ADDRESS, buf, 2, false, 2000);
     return wrote == 2;
+}
+
+static void note_lost(uint32_t now_ms) {
+    ready = false;
+    awake = true;
+    link_at = now_ms + LINK_RETRY_MS;
+}
+
+static bool link_quiet(uint32_t now_ms) {
+    return !ready && (int32_t)(now_ms - link_at) < 0;
+}
+
+// Nine clocks with SDA released, then a stop, let go of a display holding the data line.
+// SCL is low before SDA falls, so the later rise of SDA is a stop.
+static void release_bus() {
+    gpio_init(PIN_SDA);
+    gpio_init(PIN_SCL);
+    i2c_deinit(i2c1);
+    gpio_pull_up(PIN_SDA);
+    gpio_pull_up(PIN_SCL);
+    gpio_set_dir(PIN_SCL, GPIO_OUT);
+    for (int pulse = 0; pulse < 9; ++pulse) {
+        gpio_put(PIN_SCL, 0);
+        sleep_us(10);
+        gpio_put(PIN_SCL, 1);
+        sleep_us(10);
+    }
+    gpio_put(PIN_SCL, 0);
+    sleep_us(10);
+    gpio_set_dir(PIN_SDA, GPIO_OUT);
+    gpio_put(PIN_SDA, 0);
+    sleep_us(10);
+    gpio_put(PIN_SCL, 1);
+    sleep_us(10);
+    gpio_set_dir(PIN_SDA, GPIO_IN);
+    sleep_us(10);
+}
+
+static bool send_contrast() {
+    int percent = contrast_percent;
+    if (percent < 5) {
+        percent = 5;
+    } else if (percent > 100) {
+        percent = 100;
+    }
+    // 5 percent stays visible. 100 percent is the contrast the panel boots with.
+    int contrast = 16 + (percent - 5) * (0xCF - 16) / 95;
+    uint8_t buf[3] = {0x00, 0x81, (uint8_t)contrast};
+    return i2c_write_timeout_us(i2c1, OLED_ADDRESS, buf, 3, false, 2000) == 3;
+}
+
+static bool bring_up() {
+    i2c_init(i2c1, 400000);
+    gpio_set_function(PIN_SDA, GPIO_FUNC_I2C);
+    gpio_set_function(PIN_SCL, GPIO_FUNC_I2C);
+    gpio_pull_up(PIN_SDA);
+    gpio_pull_up(PIN_SCL);
+    for (uint8_t command : INIT) {
+        if (!write_cmd(command)) {
+            return false;
+        }
+    }
+    return send_contrast();
+}
+
+static bool open_link() {
+    ready = false;
+    if (!bring_up()) {
+        release_bus();
+        if (!bring_up()) {
+            note_lost(to_ms_since_boot(get_absolute_time()));
+            return false;
+        }
+    }
+    ready = true;
+    awake = true;
+    return true;
+}
+
+static bool ensure_link(uint32_t now_ms) {
+    if (ready) {
+        return true;
+    }
+    if (link_quiet(now_ms)) {
+        return false;
+    }
+    return open_link();
 }
 
 static void set_pixel(int x, int y) {
@@ -97,19 +187,7 @@ static bool flush() {
 }
 
 bool oled_init() {
-    i2c_init(i2c1, 400000);
-    gpio_set_function(PIN_SDA, GPIO_FUNC_I2C);
-    gpio_set_function(PIN_SCL, GPIO_FUNC_I2C);
-    gpio_pull_up(PIN_SDA);
-    gpio_pull_up(PIN_SCL);
-    ready = true;
-    for (uint8_t command : INIT) {
-        if (!write_cmd(command)) {
-            ready = false;
-            return false;
-        }
-    }
-    return true;
+    return open_link();
 }
 
 void oled_set_idle_ms(uint32_t next_idle_ms) {
@@ -120,27 +198,35 @@ void oled_set_idle_ms(uint32_t next_idle_ms) {
 }
 
 void oled_set_contrast(int percent) {
-    if (!ready) {
-        return;
-    }
     if (percent < 5) {
         percent = 5;
     } else if (percent > 100) {
         percent = 100;
     }
-    // 5 percent stays visible. 100 percent is the contrast the panel boots with.
-    int contrast = 16 + (percent - 5) * (0xCF - 16) / 95;
-    uint8_t buf[3] = {0x00, 0x81, (uint8_t)contrast};
-    i2c_write_timeout_us(i2c1, OLED_ADDRESS, buf, 3, false, 2000);
+    contrast_percent = percent;
+    if (!ready) {
+        return;
+    }
+    if (!send_contrast()) {
+        note_lost(to_ms_since_boot(get_absolute_time()));
+    }
 }
 
 void oled_poke(uint32_t now_ms) {
     sleep_at = now_ms + idle_ms;
-    if (!ready || awake) {
+    if (!ready) {
+        if (!link_quiet(now_ms)) {
+            open_link();
+        }
+        return;
+    }
+    if (awake) {
         return;
     }
     if (write_cmd(0xAF)) {
         awake = true;
+    } else {
+        note_lost(now_ms);
     }
 }
 
@@ -150,6 +236,8 @@ void oled_idle(uint32_t now_ms) {
     }
     if (write_cmd(0xAE)) {
         awake = false;
+    } else {
+        note_lost(now_ms);
     }
 }
 
@@ -612,12 +700,13 @@ static void draw_play(uint32_t now_ms) {
     }
 }
 
-static bool present() {
-    if (!flush()) {
-        ready = false;
-        return false;
+// A second flush covers one missed write. Two misses wait, then the controller is brought up again.
+static bool present(uint32_t now_ms) {
+    if (flush() || flush()) {
+        return true;
     }
-    return true;
+    note_lost(now_ms);
+    return false;
 }
 
 static uint32_t title_hold = 0;
@@ -637,7 +726,7 @@ static bool title_off(uint32_t now_ms, bool flash) {
 }
 
 void oled_show_pattern(const char *title, uint32_t now_ms, const float *bands, int band_count, bool flash, const OledScene &scene, int number, bool play) {
-    if (!ready || !awake) {
+    if (!ensure_link(now_ms) || !awake) {
         return;
     }
     std::memset(frame, 0, sizeof frame);
@@ -655,11 +744,11 @@ void oled_show_pattern(const char *title, uint32_t now_ms, const float *bands, i
     if (play) {
         draw_play(now_ms);
     }
-    present();
+    present(now_ms);
 }
 
 void oled_show_liquid(const char *title, const char *listen, const float *bands, int band_count, uint32_t now_ms, bool flash, int number) {
-    if (!ready || !awake) {
+    if (!ensure_link(now_ms) || !awake) {
         return;
     }
     std::memset(frame, 0, sizeof frame);
@@ -668,11 +757,11 @@ void oled_show_liquid(const char *title, const char *listen, const float *bands,
     }
     blit_text(4, 20, listen, 2, 2, 0);
     draw_equalizer(bands, band_count, 20);
-    present();
+    present(now_ms);
 }
 
 void oled_show_setting(const char *label, OledIcon icon, const char *value, float bar, uint32_t now_ms, bool flash) {
-    if (!ready || !awake) {
+    if (!ensure_link(now_ms) || !awake) {
         return;
     }
     std::memset(frame, 0, sizeof frame);
@@ -681,5 +770,5 @@ void oled_show_setting(const char *label, OledIcon icon, const char *value, floa
     }
     draw_value_bar(bar);
     blit_text(82, 24, value, 1, 3, 0);
-    present();
+    present(now_ms);
 }

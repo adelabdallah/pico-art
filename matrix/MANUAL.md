@@ -19,7 +19,7 @@ This file follows the firmware in this directory. When a pin, a pattern, or a bu
 | Analogue microphone | Loudness for flow field, the equalizer, and the stars, and the beat for flow field. The module name is absent from the firmware. | GP27, ADC input 1. |
 | Five momentary buttons | Red, orange, yellow, green, and blue. Each button also has an LED on the 12 V feed above. | Each switch common goes to its GPIO. Each normally open contact goes to ground. The pin pull-up makes a press read as low. On the blue button, ground is the yellow wire. If a button behaves as if it is being held, try yellow for ground. The LEDs take 12 V from an MT3608 set to 12 V. |
 | BAOMAIN 5-pin button harness | One plug on each momentary button. The lead is 15 cm, and the ends are stripped. https://www.amazon.ca/dp/B09NN28Q1B | Red is the lamp positive, and black is the lamp negative. Green is the switch common and goes to that button's GPIO. Blue is the normally open contact and goes to ground. Yellow is the normally closed contact, closed to green while the button is up. On the blue button, ground is the yellow wire. If a button behaves as if it is being held, try yellow for ground. |
-| Quadrature encoder with a click | Pattern list, sideways fling, and the controls named per pattern below. | A is GP16, B is GP17, click is GP18. Each goes to ground. Clockwise is A changing before B. |
+| Quadrature encoder with a click | Pattern list, sideways fling, and the controls named per pattern below. | B is GP16, A is GP17, click is GP18. Each goes to ground. Clockwise is A changing before B. |
 
 ## Pins
 
@@ -49,8 +49,8 @@ USB is at the top. The left column runs down the left header, and the right colu
     LAT           GP12 |        |  GP19  red C
     OE            GP13 |        |  GND
                   GND  |        |  GP18  encoder click
-    SDA OLED+MPU  GP14 |        |  GP17  encoder B
-    SCL OLED+MPU  GP15 |        |  GP16  encoder A
+    SDA OLED+MPU  GP14 |        |  GP17  encoder A
+    SCL OLED+MPU  GP15 |        |  GP16  encoder B
 ```
 
 The nRF24L01+ header, with the antenna up and the parts facing you. The square pad is ground. VCC takes 3.3 V from the Pico. IRQ stays open.

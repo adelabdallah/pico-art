@@ -70,7 +70,7 @@
 // On galaxy, tipping the panel tilts the disk. Flat and face up is the resting oval. A steeper tip draws it thinner.
 // Tipping the panel looks around the hoops, and around a close-up the same way. The world stays centred. Flat and face up is the resting view.
 // The mirrors clear on reboot.
-// Encoder A is GP16, B is GP17, and the click is GP18. Each goes to ground. Clockwise is A changing before B.
+// Encoder B is GP16, A is GP17, and the click is GP18. Each goes to ground. Clockwise is A changing before B.
 //
 // From the matrix directory, with the Pico SDK on PICO_SDK_PATH:
 // cmake -S . -B build -G Ninja -DPICO_BOARD=pico2_w
@@ -87,6 +87,9 @@
 #include "hardware/clocks.h"
 #include "hardware/flash.h"
 #include "hardware/gpio.h"
+#include "hardware/regs/addressmap.h"
+#include "hardware/regs/qmi.h"
+#include "hardware/structs/qmi.h"
 #include "hardware/sync.h"
 #include "pico/flash.h"
 #include "pico/multicore.h"
@@ -156,8 +159,8 @@ constexpr int PIN_YELLOW = 20;
 constexpr int PIN_ORANGE = 21;
 constexpr int PIN_BLUE = 22;
 constexpr int PIN_GREEN = 26;
-constexpr int PIN_ENC_A = 16;
-constexpr int PIN_ENC_B = 17;
+constexpr int PIN_ENC_A = 17;
+constexpr int PIN_ENC_B = 16;
 constexpr int PIN_ENC_CLICK = 18;
 constexpr int ENC_DETENT = 4;
 // Presses closer than this are the same click bouncing.
@@ -2285,9 +2288,23 @@ static void hold_intro(uint32_t now) {
 }
 
 int main() {
+    // USB comes up on the default clock. Divider 4 then holds the flash near 66 MHz at 266 MHz.
+    // The embedded boot stage uses that same divider, so a settings erase keeps it.
+    stdio_init_all();
+    sleep_ms(1000);
+    uint32_t timing = qmi_hw->m[0].timing;
+    uint32_t div = timing & QMI_M0_TIMING_CLKDIV_BITS;
+    if (div == 0) {
+        div = 256;
+    }
+    if (div < 4) {
+        qmi_hw->m[0].timing = (timing & ~QMI_M0_TIMING_CLKDIV_BITS) | 4u;
+        __compiler_memory_barrier();
+        (void)*(volatile uint32_t *)XIP_BASE;
+        __compiler_memory_barrier();
+    }
     // 266 MHz matches the Waveshare HUB75 example. The panel timing is built for that clock.
     set_sys_clock_khz(266000, true);
-    stdio_init_all();
 
     settings = load_settings();
     panels_apply(settings.panels);
