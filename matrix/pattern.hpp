@@ -255,6 +255,8 @@ void environment_start();
 void environment_draw(uint8_t *frame, uint32_t anim_ms, int dt_ms);
 bool environment_listening();
 void environment_toggle_listen();
+// Sets listening to this value. The remote console latches it, and flow field follows the latch.
+void environment_set_listen(bool on);
 // Turns the microphone on. Flow field, the equalizer, and the stars call this on entry.
 void environment_arm_listen();
 // Samples the microphone when listening, and moves its clock forward by dt_ms.
@@ -275,6 +277,10 @@ void environment_set_mic_sens(int percent);
 void environment_set_imu_sens(int percent);
 // Copies the latest listening bands, each 0 to 1. count is capped at 8.
 void environment_bands(float *out, int count);
+// The wireless display pico feeds the ear and the tilt from the IO pico.
+// Later calls of environment_hear and environment_gravity use this sample.
+// A beat stays latched until environment_hear consumes it.
+void environment_apply_remote(float meter, const float *bands, int count, bool beat, float x_g, float y_g, float z_g, bool imu_ok);
 
 void ramadan_start();
 void ramadan_draw(uint8_t *frame, uint32_t anim_ms, int dt_ms);
@@ -300,6 +306,7 @@ void solar_draw(uint8_t *frame, uint32_t anim_ms, int dt_ms);
 void solar_turn(int steps);
 void solar_show_orrery();
 bool solar_orrery_ready();
+bool solar_on_orrery();
 bool solar_touring();
 void solar_tour_toggle();
 void solar_tour_stop();

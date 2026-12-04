@@ -102,6 +102,14 @@
 #include "oled.hpp"
 #include "pattern.hpp"
 
+#if defined(REMOTE_MATRIX)
+#include "pattern_names.hpp"
+#include "remote_link.hpp"
+#define NOTE_ACTION(name) remote_action(name)
+#else
+#define NOTE_ACTION(name) ((void)0)
+#endif
+
 constexpr int FRAME_MS = 40;
 constexpr int FLIGHT_MS = 2000;
 constexpr float CLOSE_SCALE = 18.0f;
@@ -212,6 +220,9 @@ Pattern patterns[] = {
 };
 
 constexpr int PATTERN_COUNT = (int)(sizeof patterns / sizeof patterns[0]);
+#if defined(REMOTE_MATRIX)
+static_assert(PATTERN_COUNT == PATTERN_NAME_COUNT, "pattern names drifted");
+#endif
 
 // Last sector. A blank sector is erased flash, so the magic word is absent and boot stays on plasma.
 constexpr uint32_t PATTERN_MAGIC = 0x6d617458;
@@ -293,6 +304,22 @@ static PanelButton buttons[] = {
 
 constexpr int BUTTON_COUNT = (int)(sizeof buttons / sizeof buttons[0]);
 
+static bool button_level(int gpio) {
+#if defined(REMOTE_MATRIX)
+    return remote_held(gpio);
+#else
+    return gpio_get(gpio) == 0;
+#endif
+}
+
+static bool click_level() {
+#if defined(REMOTE_MATRIX)
+    return remote_right_click();
+#else
+    return gpio_get(PIN_ENC_CLICK) == 0;
+#endif
+}
+
 static SettingRow setting_rows[] = {
     {"BRIGHT:", OledIcon::Sun},
     {"OLED:", OledIcon::Sun},
@@ -328,14 +355,21 @@ static float shift_v = 0.0f;
 // 0 is the solar orrery filling the view. 1 is the galaxy, with the system on an arm.
 static float flight = 0.0f;
 static int flight_dir = 0;
+#if defined(REMOTE_MATRIX)
+// After the flight lands, packets still asking for the pattern it left are ignored until this time.
+static int flight_origin = -1;
+static uint32_t flight_guard = 0;
+#endif
 static bool selecting = false;
 static bool select_moved = false;
 static bool oled_now = false;
 static int preview = 0;
 static int nav_rest = 0;
-static int enc_rest = 0;
+#if !defined(REMOTE_MATRIX)
 static volatile int enc_counts = 0;
 static volatile int enc_state = 0;
+#endif
+static int enc_rest = 0;
 static bool click_down = false;
 static uint32_t click_quiet = 0;
 // The first click is waiting for a second click inside the double-click window.
@@ -343,6 +377,10 @@ static bool click_wait = false;
 static uint32_t click_at = 0;
 // Where a double click into settings returns. A later pattern change drops it. Boot starts with none.
 static int return_pattern = -1;
+#if defined(REMOTE_MATRIX)
+// Left encoder resting on intro or RESET?. -1 means the running pattern is the stop.
+static int left_hold = -1;
+#endif
 // Civ keeps its arena across the settings double-click trip, and only that trip.
 static bool civ_held = false;
 
@@ -788,6 +826,28 @@ static void present_oled(uint32_t now) {
     }
     char title[16];
     int number = -1;
+#if defined(REMOTE_MATRIX)
+    if (!selecting && left_hold == INTRO_SLOT) {
+        format_title(title, (int)sizeof title, "intro");
+        OledScene scene;
+        scene.lines = 0;
+        scene.circles = 0;
+        scene.turn = 0.0f;
+        scene.slide = 0.0f;
+        oled_show_pattern(title, now, nullptr, 0, false, scene, -1, false);
+        return;
+    }
+    if (!selecting && left_hold == RESET_SLOT && !reset_confirm) {
+        format_title(title, (int)sizeof title, "RESET?");
+        OledScene scene;
+        scene.lines = 0;
+        scene.circles = 0;
+        scene.turn = 0.0f;
+        scene.slide = 0.0f;
+        oled_show_pattern(title, now, nullptr, 0, false, scene, -1, false);
+        return;
+    }
+#endif
     if (reset_confirm) {
         format_title(title, (int)sizeof title, "ARE YOU SURE?");
     } else if (browsing && preview == INTRO_SLOT) {
@@ -862,6 +922,9 @@ static bool pattern_named(int index, const char *name) {
 }
 
 static void commit_pattern(int index, bool preserve_arena = false) {
+#if defined(REMOTE_MATRIX)
+    left_hold = -1;
+#endif
     flight_dir = 0;
     if (index < 0) {
         index = PATTERN_COUNT - 1;
@@ -1532,6 +1595,7 @@ static void update_mirror_motion(int dt_ms) {
 }
 
 static void clear_view() {
+    bool store_hue = settings.hue != 0.0f;
     for (int i = 0; i < PATTERN_COUNT; ++i) {
         mirrors[i].lines = 0;
         mirrors[i].circles = 0;
@@ -1549,7 +1613,14 @@ static void clear_view() {
     view_target = 0.0f;
     view_spinning = false;
     clear_hue();
+#if defined(REMOTE_MATRIX)
+    // A repeated reset used to erase flash again and hold the radio, so the next pattern never landed.
+    if (store_hue) {
+        save_settings(settings);
+    }
+#else
     save_settings(settings);
+#endif
 }
 
 static void reflect_line(const MirrorLine &line, float &x, float &y) {
@@ -1656,21 +1727,21 @@ static void io_flush() {
 
 static void io_watch_init() {
     for (int i = 0; i < BUTTON_COUNT; ++i) {
-        io_button_down[i] = gpio_get(buttons[i].gpio) == 0;
+        io_button_down[i] = button_level(buttons[i].gpio);
     }
-    io_click_down = gpio_get(PIN_ENC_CLICK) == 0;
+    io_click_down = click_level();
 }
 
 static void io_watch() {
     for (int i = 0; i < BUTTON_COUNT; ++i) {
-        bool down = gpio_get(buttons[i].gpio) == 0;
+        bool down = button_level(buttons[i].gpio);
         if (down == io_button_down[i]) {
             continue;
         }
         io_button_down[i] = down;
         io_enqueue(buttons[i].name, !down);
     }
-    bool click = gpio_get(PIN_ENC_CLICK) == 0;
+    bool click = click_level();
     if (click != io_click_down) {
         io_click_down = click;
         io_enqueue("enc click", !click);
@@ -1678,6 +1749,7 @@ static void io_watch() {
 }
 
 static void enc_isr(uint gpio, uint32_t events) {
+#if !defined(REMOTE_MATRIX)
     (void)events;
     int state = (gpio_get(PIN_ENC_A) << 1) | gpio_get(PIN_ENC_B);
     int previous = enc_state;
@@ -1688,9 +1760,16 @@ static void enc_isr(uint gpio, uint32_t events) {
     } else if (gpio == (uint)PIN_ENC_B) {
         io_enqueue("enc b", false);
     }
+#else
+    (void)gpio;
+    (void)events;
+#endif
 }
 
 static int take_detents() {
+#if defined(REMOTE_MATRIX)
+    return remote_take_right();
+#else
     uint32_t irq = save_and_disable_interrupts();
     int counts = enc_counts;
     enc_counts = 0;
@@ -1705,6 +1784,7 @@ static int take_detents() {
     enc_rest -= detents * ENC_DETENT;
     // This encoder's A and B run opposite the table, so clockwise arrives negative.
     return -detents;
+#endif
 }
 
 static int consume_nav(int detents) {
@@ -1724,6 +1804,7 @@ static int consume_nav(int detents) {
 }
 
 static void setup_encoder() {
+#if !defined(REMOTE_MATRIX)
     gpio_init(PIN_ENC_A);
     gpio_init(PIN_ENC_B);
     gpio_init(PIN_ENC_CLICK);
@@ -1736,16 +1817,32 @@ static void setup_encoder() {
     enc_state = (gpio_get(PIN_ENC_A) << 1) | gpio_get(PIN_ENC_B);
     gpio_set_irq_enabled_with_callback(PIN_ENC_A, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, true, enc_isr);
     gpio_set_irq_enabled(PIN_ENC_B, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, true);
+#else
+    (void)enc_isr;
+#endif
 }
 
 static void cosmos_orange() {
     if (flight_dir != 0) {
+#if defined(REMOTE_MATRIX)
+        // A bounced orange reads as a second press and used to reverse the flight before it moved.
+        float moved = flight_dir > 0 ? flight : 1.0f - flight;
+        if (moved < 0.08f) {
+            return;
+        }
+#endif
         flight_dir = -flight_dir;
         return;
     }
     bool tour = solar_touring();
     if (on_solar()) {
-        if (!solar_orrery_ready()) {
+#if defined(REMOTE_MATRIX)
+        // The wide orrery is the solar end of the flight. A closer planet opens that view first.
+        bool stay = !solar_on_orrery();
+#else
+        bool stay = !solar_orrery_ready();
+#endif
+        if (stay) {
             solar_show_orrery();
             solar_tour_stop();
             if (tour) {
@@ -1769,18 +1866,37 @@ static void cosmos_orange() {
 }
 
 static void setup_buttons() {
+#if !defined(REMOTE_MATRIX)
     for (int i = 0; i < BUTTON_COUNT; ++i) {
         gpio_init(buttons[i].gpio);
         gpio_set_dir(buttons[i].gpio, GPIO_IN);
         gpio_pull_up(buttons[i].gpio);
     }
+#endif
 }
 
 static void poll_button(PanelButton &button, uint32_t now) {
-    bool down = gpio_get(button.gpio) == 0;
+#if defined(REMOTE_MATRIX)
+    bool down = button_level(button.gpio);
+    bool pressed = down && !button.down;
+    bool released = !down && button.down;
+    // The level is in every packet. A one-shot edge was dropped while a pattern was painting, so pause, yellow, and the mic toggle never ran.
+    // A second rise inside this window is contact bounce, which was reversing the galaxy flight.
+    if (pressed && button.pressed_at != 0 && (int32_t)(now - button.pressed_at) < 120) {
+        pressed = false;
+    }
+    button.down = down;
+#else
+    bool down = button_level(button.gpio);
     bool pressed = down && !button.down;
     bool released = !down && button.down;
     button.down = down;
+#endif
+#if defined(REMOTE_MATRIX)
+    bool orange_flight = button.role == ButtonRole::Line && remote_take_orange_flight();
+#else
+    bool orange_flight = false;
+#endif
     if (down) {
         note_activity(now);
     }
@@ -1791,6 +1907,7 @@ static void poll_button(PanelButton &button, uint32_t now) {
     }
     if (button.role == ButtonRole::Pause) {
         if (pressed) {
+            NOTE_ACTION(play_speed <= 0.001f ? "run" : "pause");
             if (play_speed <= 0.001f) {
                 play_speed = 1.0f;
                 clear_pause();
@@ -1802,11 +1919,17 @@ static void poll_button(PanelButton &button, uint32_t now) {
         return;
     }
     if (on_mic() && button.role == ButtonRole::Spin) {
+#if defined(REMOTE_MATRIX)
+        // The IO pico latches mute on its own clock and sends it in every packet.
+        return;
+#else
         if (pressed) {
             environment_toggle_listen();
+            NOTE_ACTION(environment_listening() ? "listen" : "quiet");
             show_status();
         }
         return;
+#endif
     }
     if (on_loop() && button.role == ButtonRole::Spin) {
         loop_speed_held(down);
@@ -1929,7 +2052,7 @@ static void poll_button(PanelButton &button, uint32_t now) {
         return;
     }
     if (!selecting && button.role == ButtonRole::Line && (on_solar() || on_galaxy())) {
-        if (pressed) {
+        if (pressed || orange_flight) {
             cosmos_orange();
         }
         return;
@@ -2000,8 +2123,10 @@ static void poll_button(PanelButton &button, uint32_t now) {
         return;
     }
     if (pressed && on_settings()) {
+#if !defined(REMOTE_MATRIX)
         settings.cursor = (settings.cursor + 1) % SETTING_COUNT;
         show_status();
+#endif
         return;
     }
     if (pressed) {
@@ -2029,6 +2154,10 @@ static void handoff_pattern(int index) {
         show_status();
         return;
     }
+#if defined(REMOTE_MATRIX)
+    flight_origin = settings.pattern;
+    flight_guard = to_ms_since_boot(get_absolute_time()) + 700;
+#endif
     store_view(settings.pattern);
     load_view(index);
     clear_hue();
@@ -2038,7 +2167,9 @@ static void handoff_pattern(int index) {
     save_settings(settings);
 }
 
+#if !defined(REMOTE_MATRIX)
 static void open_pattern_list() {
+    NOTE_ACTION("list");
     flight_dir = 0;
     selecting = true;
     reset_confirm = false;
@@ -2047,6 +2178,7 @@ static void open_pattern_list() {
     nav_rest = 0;
     show_status();
 }
+#endif
 
 static void resume_civ(int index) {
     flight_dir = 0;
@@ -2064,6 +2196,40 @@ static void resume_civ(int index) {
     if (changed) {
         save_settings(settings);
     }
+}
+
+#if !defined(REMOTE_MATRIX)
+static void confirm_preview() {
+    if (reset_confirm) {
+        selecting = false;
+        reset_confirm = false;
+        nav_rest = 0;
+        clear_view();
+        show_status();
+        return;
+    }
+    if (preview == INTRO_SLOT) {
+        selecting = false;
+        nav_rest = 0;
+        intro_start();
+        show_status();
+        return;
+    }
+    if (preview == RESET_SLOT) {
+        reset_confirm = true;
+        show_status();
+        return;
+    }
+    selecting = false;
+    nav_rest = 0;
+    if (preview != settings.pattern) {
+        commit_pattern(preview);
+        return;
+    }
+    if (on_eq()) {
+        eq_home();
+    }
+    show_status();
 }
 
 static void jump_settings() {
@@ -2087,9 +2253,18 @@ static void jump_settings() {
     return_pattern = from;
     civ_held = hold;
 }
+#endif
 
 static void poll_encoder(uint32_t now) {
-    bool down = gpio_get(PIN_ENC_CLICK) == 0;
+    bool down = click_level();
+#if defined(REMOTE_MATRIX)
+    click_down = down;
+    if (down) {
+        note_activity(now);
+    }
+    // The IO pico decides pattern clicks. Drain these so a retry cannot open settings here too.
+    (void)remote_take_right_clicks();
+#else
     bool pressed = down && !click_down;
     click_down = down;
     if (down) {
@@ -2101,6 +2276,7 @@ static void poll_encoder(uint32_t now) {
         click_quiet = now + CLICK_GAP_MS;
         wake_matrix();
         click_wait = false;
+        NOTE_ACTION("settings");
         jump_settings();
     } else {
         if (click_wait && (int32_t)(now - click_at) >= settings.dbl_ms) {
@@ -2113,34 +2289,12 @@ static void poll_encoder(uint32_t now) {
             if (!selecting) {
                 click_wait = true;
                 click_at = now;
-            } else if (reset_confirm) {
-                selecting = false;
-                reset_confirm = false;
-                nav_rest = 0;
-                clear_view();
-                show_status();
-            } else if (preview == INTRO_SLOT) {
-                selecting = false;
-                nav_rest = 0;
-                intro_start();
-                show_status();
-            } else if (preview == RESET_SLOT) {
-                reset_confirm = true;
-                show_status();
             } else {
-                selecting = false;
-                nav_rest = 0;
-                if (preview != settings.pattern) {
-                    commit_pattern(preview);
-                } else {
-                    if (on_eq()) {
-                        eq_home();
-                    }
-                    show_status();
-                }
+                confirm_preview();
             }
         }
     }
+#endif
     int detents = take_detents();
     if (detents == 0) {
         return;
@@ -2149,7 +2303,9 @@ static void poll_encoder(uint32_t now) {
     wake_matrix();
     if (click_wait) {
         click_wait = false;
+#if !defined(REMOTE_MATRIX)
         open_pattern_list();
+#endif
     }
     if (selecting) {
         int steps = consume_nav(detents);
@@ -2167,6 +2323,9 @@ static void poll_encoder(uint32_t now) {
         return;
     }
     if (on_settings()) {
+#if defined(REMOTE_MATRIX)
+        return;
+#else
         int steps = consume_nav(detents);
         if (steps == 0) {
             return;
@@ -2184,6 +2343,7 @@ static void poll_encoder(uint32_t now) {
             save_settings(settings);
         }
         return;
+#endif
     }
     if (flight_dir != 0 && (on_solar() || on_galaxy())) {
         return;
@@ -2209,7 +2369,13 @@ static void poll_encoder(uint32_t now) {
     if (on_eq()) {
         int steps = consume_nav(detents);
         if (steps != 0) {
+#if defined(REMOTE_MATRIX)
+            // Several detents can arrive in one packet. An even count would swap and swap back.
+            eq_turn(steps > 0 ? 1 : -1);
+            NOTE_ACTION("swap");
+#else
             eq_turn(steps);
+#endif
         }
         return;
     }
@@ -2231,6 +2397,7 @@ static void poll_encoder(uint32_t now) {
         int steps = consume_nav(detents);
         if (steps != 0) {
             galaxy_spin(steps);
+            NOTE_ACTION("speed");
         }
         return;
     }
@@ -2238,16 +2405,168 @@ static void poll_encoder(uint32_t now) {
         int steps = consume_nav(detents);
         if (steps != 0) {
             flow_density(steps);
+            NOTE_ACTION("density");
         }
         return;
     }
+    // A bounce after a detent used to arrive as its own count and pull the picture back.
+    static uint32_t fling_at = 0;
+    static int fling_sign = 0;
+    int sign = detents > 0 ? 1 : -1;
+    if (fling_sign != 0 && sign != fling_sign && (int32_t)(now - fling_at) < 80) {
+        return;
+    }
+    fling_sign = sign;
+    fling_at = now;
     shift_v += detents * SHIFT_IMPULSE;
+    NOTE_ACTION("fling");
     if (shift_v > SHIFT_CAP) {
         shift_v = SHIFT_CAP;
     } else if (shift_v < -SHIFT_CAP) {
         shift_v = -SHIFT_CAP;
     }
 }
+
+#if defined(REMOTE_MATRIX)
+static void poll_left(uint32_t now) {
+    (void)now;
+    (void)remote_take_left_clicks();
+    (void)remote_take_left();
+}
+
+static void apply_remote_nav() {
+    // The same intro or reset stays in the queue until its send is finished. Running it again cleared the slide, the turn, and both mirrors.
+    static uint8_t applied_action = 0;
+    uint8_t action = remote_take_nav_action();
+    if (action == 0) {
+        applied_action = 0;
+    } else if (action == applied_action) {
+        action = 0;
+    } else {
+        applied_action = action;
+    }
+    if (action == NAV_INTRO) {
+        if (!intro_active()) {
+            intro_start();
+        }
+        return;
+    }
+    if (action == NAV_RESET) {
+        clear_view();
+        show_status();
+    }
+    if (action == NAV_SKIP) {
+        intro_skip();
+    }
+    int want = remote_nav_pattern();
+    uint32_t nav_now = to_ms_since_boot(get_absolute_time());
+    if (flight_origin >= 0 && want == flight_origin && (int32_t)(flight_guard - nav_now) > 0) {
+        return;
+    }
+    // The flight lands on its own. A pattern index waits until that landing.
+    if (flight_dir != 0) {
+        return;
+    }
+    if (want < 0 || want >= PATTERN_COUNT || want == settings.pattern) {
+        return;
+    }
+    // One odd index used to reload that pattern's empty view and drop the fling, the turn, and the mirrors.
+    static int armed_want = -2;
+    static int armed_seen = 0;
+    if (want != armed_want) {
+        armed_want = want;
+        armed_seen = 1;
+        return;
+    }
+    armed_seen += 1;
+    if (armed_seen < 2) {
+        return;
+    }
+    armed_seen = 0;
+    // A chosen pattern leaves the intro in this frame, so the panels follow the knob.
+    intro_skip();
+    if (want == PATTERN_COUNT - 1) {
+        int from = settings.pattern;
+        bool hold = pattern_named(from, "civ");
+        commit_pattern(want, hold);
+        return_pattern = from;
+        civ_held = hold;
+        return;
+    }
+    if (civ_held && pattern_named(want, "civ")) {
+        resume_civ(want);
+        return;
+    }
+    commit_pattern(want);
+}
+
+static void apply_remote_setting(int cursor, int value) {
+    if (cursor < 0 || cursor >= SETTING_COUNT) {
+        return;
+    }
+    bool moved = settings.cursor != cursor;
+    if (moved) {
+        settings.cursor = cursor;
+    }
+    bool store = false;
+    if (cursor == 0) {
+        if (value >= 0 && value <= 100 && value % BRIGHTNESS_STEP == 0 && value != settings.brightness) {
+            settings.brightness = value;
+            apply_matrix_level();
+            store = true;
+        }
+    } else if (cursor == 1) {
+        if (value >= OLED_BRIGHT_MIN && value <= 100 && value % BRIGHTNESS_STEP == 0 && value != settings.oled_bright) {
+            settings.oled_bright = value;
+            oled_set_contrast(value);
+            store = true;
+        }
+    } else if (cursor == 2) {
+        if (value >= 0 && value <= 100 && value % BRIGHTNESS_STEP == 0 && value != settings.mic) {
+            settings.mic = value;
+            environment_set_mic_sens(value);
+            store = true;
+        }
+    } else if (cursor == 3) {
+        if (value >= 0 && value <= 100 && value % BRIGHTNESS_STEP == 0 && value != settings.imu) {
+            settings.imu = value;
+            environment_set_imu_sens(value);
+            store = true;
+        }
+    } else if (cursor == 4) {
+        if ((value == 1 || value == 2 || value == 4 || value == 8) && value != settings.enc) {
+            settings.enc = value;
+            nav_rest = 0;
+            store = true;
+        }
+    } else if (cursor == 5) {
+        if (value >= DBL_MIN_MS && value <= DBL_MAX_MS && (value - DBL_MIN_MS) % DBL_STEP_MS == 0 && value != settings.dbl_ms) {
+            settings.dbl_ms = value;
+            store = true;
+        }
+    } else if (cursor == 6) {
+        if (value >= 0 && value < LED_TIMER_COUNT && value != settings.led_timer) {
+            settings.led_timer = value;
+            store = true;
+        }
+    } else if (cursor == 7) {
+        if (value >= 0 && value < OLED_TIMER_COUNT && value != settings.oled_timer) {
+            settings.oled_timer = value;
+            apply_oled_timer();
+            store = true;
+        }
+    } else if ((value == 1 || value == 2 || value == 4) && value != settings.panels) {
+        settings.panels = value;
+        store = true;
+    }
+    if (moved || store) {
+        show_status();
+    }
+    if (store) {
+        save_settings(settings);
+    }
+}
+#endif
 
 static float flight_ease(float t) {
     return t * t * (3.0f - 2.0f * t);
@@ -2348,7 +2667,7 @@ static void hold_intro(uint32_t now) {
     note_activity(now);
     for (int i = 0; i < BUTTON_COUNT; ++i) {
         PanelButton &button = buttons[i];
-        bool down = gpio_get(button.gpio) == 0;
+        bool down = button_level(button.gpio);
         bool pressed = down && !button.down;
         button.down = down;
         if (pressed) {
@@ -2357,9 +2676,18 @@ static void hold_intro(uint32_t now) {
         if (pressed && button.role == ButtonRole::Pause) {
             intro_skip();
         }
+#if defined(REMOTE_MATRIX)
+        (void)remote_take_button_press(button.gpio);
+        (void)remote_take_button_release(button.gpio);
+#endif
     }
-    click_down = gpio_get(PIN_ENC_CLICK) == 0;
+    click_down = click_level();
     click_wait = false;
+#if defined(REMOTE_MATRIX)
+    (void)remote_take_right_clicks();
+    (void)remote_take_left_clicks();
+    (void)remote_take_left();
+#endif
     (void)take_detents();
     enc_rest = 0;
     nav_rest = 0;
@@ -2395,6 +2723,9 @@ int main() {
     apply_matrix_level();
     environment_set_mic_sens(settings.mic);
     environment_set_imu_sens(settings.imu);
+#if defined(REMOTE_MATRIX)
+    remote_begin();
+#endif
     setup_buttons();
     setup_encoder();
     io_watch_init();
@@ -2408,6 +2739,13 @@ int main() {
     patterns[settings.pattern].start();
     intro_start();
     printf("patterns: plasma, warp, feedback, metaballs, life, flow field, voronoi cells, loop, ramadan, hearts, autumn, solar, campfire, eq, lighthouse, ferris wheel, aurora, fireworks, galaxy, stars, civ, boids, settings\n");
+#if defined(REMOTE_MATRIX)
+    for (int i = 0; i < PATTERN_COUNT; ++i) {
+        if (std::strcmp(patterns[i].name, PATTERN_NAMES[i]) != 0) {
+            printf("pattern name mismatch %d\n", i);
+        }
+    }
+#endif
     show_status();
 
     uint32_t oled_at = 0;
@@ -2424,6 +2762,18 @@ int main() {
         }
 
         uint32_t now = to_ms_since_boot(started);
+#if defined(REMOTE_MATRIX)
+        remote_poll();
+        apply_remote_nav();
+        if (on_mic()) {
+            environment_set_listen(!remote_mic_off());
+        }
+        int setting_cursor = 0;
+        int setting_value = 0;
+        if (remote_setting(&setting_cursor, &setting_value)) {
+            apply_remote_setting(setting_cursor, setting_value);
+        }
+#endif
         io_watch();
         io_flush();
         bool playing = intro_active();
@@ -2436,6 +2786,9 @@ int main() {
                 poll_button(buttons[i], now);
             }
             poll_encoder(now);
+#if defined(REMOTE_MATRIX)
+            poll_left(now);
+#endif
         }
 
         // The intro owns the panel until it finishes or red skips it.
@@ -2463,7 +2816,11 @@ int main() {
             anim_ms += (uint32_t)draw_dt;
 
             if (flight_dir != 0) {
+#if defined(REMOTE_MATRIX)
+                float span = (float)dt / (float)FLIGHT_MS;
+#else
                 float span = (float)draw_dt / (float)FLIGHT_MS;
+#endif
                 flight += (float)flight_dir * span;
                 if (flight > 1.0f) {
                     flight = 1.0f;
@@ -2529,6 +2886,35 @@ int main() {
             oled_at = now + 150;
             oled_now = false;
         }
+#if defined(REMOTE_MATRIX)
+        int shown = settings.pattern;
+        if (shown < 0 || shown >= PATTERN_COUNT) {
+            shown = 0;
+        }
+        int oled_minutes = 2;
+        if (settings.oled_timer >= 0 && settings.oled_timer < OLED_TIMER_COUNT) {
+            oled_minutes = OLED_MINUTES[settings.oled_timer];
+        }
+        int mark_lines = mirrors[shown].lines;
+        int mark_circles = mirrors[shown].circles;
+        int slide_u = 0;
+        int turn_u = 0;
+        if (!intro_active()) {
+            float speed = shift_v;
+            if (speed < 0.0f) {
+                speed = -speed;
+            }
+            slide_u = (int)(speed / (speed + 80.0f) * 255.0f + 0.5f);
+            constexpr float circle = 6.2831853f;
+            float wrapped = view_angle - circle * floorf(view_angle / circle);
+            if (wrapped > 3.14159265f) {
+                wrapped -= circle;
+            }
+            turn_u = (int)(wrapped * 1000.0f);
+        }
+        bool mic_quiet = on_mic() && !environment_listening();
+        remote_publish(patterns[shown].name, settings.mic, settings.imu, settings.oled_bright, settings.enc, settings.dbl_ms, oled_minutes, settings.pattern, intro_active(), settings.brightness, settings.led_timer, settings.panels, settings.oled_timer, mark_lines, mark_circles, slide_u, turn_u, mic_quiet);
+#endif
 
         int spent = (int)(absolute_time_diff_us(started, get_absolute_time()) / 1000);
         if (spent < FRAME_MS) {

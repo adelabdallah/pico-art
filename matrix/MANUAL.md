@@ -43,8 +43,8 @@ USB is at the top. The left column runs down the left header, and the right colu
     B             GP7  |        |  GP26  blue C, ADC0
     C             GP8  |        |  RUN
     D             GP9  |        |  GP22  green C
-    E             GP10 |        |  GND
-                  GND  |        |  GP21  yellow C
+                  GND  |        |  GND
+    E             GP10 |        |  GP21  yellow C
     CLK           GP11 |        |  GP20  orange C
     LAT           GP12 |        |  GP19  red C
     OE            GP13 |        |  GP18  encoder click
@@ -316,7 +316,7 @@ The console is two rows, as you face it.
 [ red ] [ orange ] [ yellow ] [ green ] [ blue ]
 ```
 
-With one Pico doing every job, the left OLED and the left encoder are the wired parts. The left OLED is the 128×64 SSD1306 on I2C1 at `0x3C`. The silkscreen on that module reads `0x78`, the 8-bit form of `0x3C`. The left encoder is the quadrature encoder on GP16, GP17, and GP18. The right OLED and the right encoder are part of this plan. Both OLEDs share the I2C bus. The right OLED's address jumper now reads `0x7A`. That is the 8-bit form of `0x3D`, and the firmware addresses it as `0x3D`.
+With one Pico doing every job, the left OLED and the left encoder are the wired parts. The left OLED is the 128×64 SSD1306 on I2C1 at `0x3C`. The silkscreen on that module reads `0x78`, the 8-bit form of `0x3C`. The left encoder is the quadrature encoder on GP16, GP17, and GP18. The right OLED and the right encoder are part of this plan. On the IO pico the left OLED stays on the UPS bus, GP6 and GP7, at `0x3C`. The right OLED gets GP20 SDA and GP21 SCL, and it stays at `0x3C`. The address resistor on the back of each module stays where it is.
 
 ### Power
 
@@ -326,7 +326,7 @@ Each Pico has its own supply. The display pico runs from a wall supply of its ow
 
 The two Pico 2Ws sit side by side. A plug that comes apart joins them, and the plug includes a shared ground.
 
-The IO pico carries the left OLED, the right OLED, the left encoder, the right encoder, the five buttons, and the MPU-6050. Both OLEDs and the MPU-6050 share its I2C bus. The MPU-6050 stays at `0x68`. The right OLED and the right encoder are fitted here and take their jobs in phase 2. The display pico is wired to the panels, runs the patterns, and draws the picture. It carries the microphone.
+The IO pico carries the left OLED, the right OLED, the left encoder, the right encoder, the five buttons, and the MPU-6050. The left OLED, the UPS monitor, and the MPU-6050 share GP6 and GP7. The right OLED is on GP20 and GP21. Both OLEDs stay at `0x3C`. The MPU-6050 stays at `0x68`. The right OLED and the right encoder are fitted here and take their jobs in phase 2. The display pico is wired to the panels, runs the patterns, and draws the picture. It carries the microphone.
 
 The IO pico sends each control as it happens, including a hold and a turn in progress, and it sends the tilt. The display pico sends the pattern, the open setting, and what the OLEDs should draw. The IO pico draws that on the two displays.
 
@@ -334,15 +334,15 @@ The actions in Shared controls and Controls by pattern stay as they are through 
 
 ### Phase 2
 
-The right encoder takes the encoder actions from Shared controls and Controls by pattern. A turn flings the picture, or runs that pattern's encoder action. A click opens the pattern list. A double click opens settings. The list still ends on `RESET?`, and the confirm there stays as it is. On settings, the right encoder raises or lowers the open value, and the blue button moves to the next value.
+The left encoder is the pattern list. One click arms selection. When that click stands alone, the name flashes and the list is open. The wait is the double-click window, 400 milliseconds unless that setting is changed. A turn moves through the names. The panels keep the pattern that is already running until the next click, which commits the flashing name. A second click inside the wait opens settings. A double click from the pattern screen opens settings, and another double click returns to the pattern that was showing.
 
-The left encoder's turn is navigation. One step selects the neighbouring stop. Encoder sensitivity groups detents into one step, as it does on the list. The stops follow the pattern list and wrap. They are the patterns, settings, the intro, and `RESET?`. Landing on a pattern or on settings selects it. Landing on the intro or on `RESET?` rests there, and the picture keeps running.
+The list is the patterns, then settings, then intro, then `RESET?`. A click on intro starts the intro. A click on `RESET?` asks `ARE YOU SURE?`, and the next click clears every pattern's mirrors, slide, and turn, and clears the hue. A turn during the wait opens the list and takes the turn. Encoder sensitivity groups detents into one step on that list.
 
-The left encoder's click launches the intro when the intro is the resting stop. On `RESET?`, the first click asks `ARE YOU SURE?`, and the next click clears every pattern's mirrors, slide, and turn, and clears the hue. A turn leaves `ARE YOU SURE?` and selects the neighbouring stop. On a pattern or on settings, the click wakes. Further jobs for that click can be added later.
+The right encoder mods the running pattern. A turn flings the picture, or runs that pattern's encoder action from Shared controls and Controls by pattern. While settings is open, the right encoder raises or lowers the open value, and the blue button moves to the next value. A turn that arrives while a pattern change is still on its way waits, then applies to the pattern that was chosen.
 
-The left OLED names the pattern, the open setting, or the stop the left encoder is resting on.
+The left OLED is the original display. It draws the name, the pattern number, the waves, the linear mirror marks, the circular mirror marks, the turn, the sideways slide, the microphone, and the settings the single Pico draws. When the two OLEDs are stacked, this one is on top. The IO pico draws that picture, so the name and the settings move with the knob. The display pico sends the mirror counts, the slide, the turn, and the microphone levels.
 
-The right OLED draws a miniature of the control panel for the pattern on screen. The miniature uses the two rows above. A small icon sits over each control and shows what that control does on this pattern. The yellow band names the action just used. Rotate, translate, mirror, circular mirror, launch small firework, and launch large firework are examples, and every pattern has a name for each of its actions. The name stays until another control is used. The OLED timer blanks the right OLED, and the name is there again when it wakes.
+The right OLED draws a miniature of the control panel for the pattern on the panels. When the two OLEDs are stacked, this one is on the bottom. The miniature uses the two rows above. A small icon sits over each control and shows what that control does on this pattern. The icons follow the pattern the IO pico is running, including while the top OLED is flashing a different name. The yellow band names the action just used. The name stays until another control is used. The OLED timer blanks the right OLED, and the name is there again when it wakes.
 
 On settings, the miniature shows the right encoder changing the open value and the blue button moving to the next value.
 
@@ -351,6 +351,42 @@ The right OLED uses the same OLED timer as the left OLED. A button, a click on e
 ### Phase 3
 
 Each Pico gets an nRF24L01+. The header is the one drawn under Pins. The plug comes off, and the radios carry the same controls, the tilt, and the same OLED updates. Everything phase 2 adds, and everything the sections above this TODO describe, still works over the radios. The delay stays low enough that a turn, a press, and a hold still feel attached to the picture.
+
+### Remote matrix
+
+`remote-matrix/` is the wireless pair, built beside this firmware. The single-pico program in this directory stays the one with one OLED, one encoder, five buttons, the tilt sensor, the microphone, and the panels.
+
+`remote-matrix/io` is the console. `remote-matrix/display` is the panels and the patterns. Say "flash the connected pico as an IO pico" or "flash the connected pico as a display pico".
+
+The IO pico puts the UPS monitor, the left OLED, and the MPU-6050 on GP6 and GP7. The right OLED is GP20 SDA and GP21 SCL, and both OLEDs stay at `0x3C`. Left encoder B A click are GP0 GP1 GP2, with the ground pin between A and click. Right encoder B A click are GP3 GP4 GP5. Red through blue are GP8 through GP12. The microphone is GP28. The IO radio is GP16 MISO, GP17 CSN, GP18 SCK, GP19 MOSI, GP22 CE. The display radio keeps SCK on GP18, MOSI on GP19, and CE on GP22, and uses GP20 for MISO and GP21 for CSN. The interrupt pin stays open on both. The display pico keeps the HUB75 cable on GP0 through GP13. If the IO board is a PiCowBell, leave its STEMMA port empty. That port is GP4 and GP5, which are right A and right click. Leave the UPS alternate pads on GP20 and GP21 as they shipped.
+
+```text
+                         USB
+    left B        GP0  |        |  VBUS
+    left A        GP1  |        |  VSYS
+                  GND  |        |  GND
+    left click    GP2  |        |  3V3_EN
+    right B       GP3  |        |  3V3
+    right A       GP4  |  Pico  |  ADC_VREF
+    right click   GP5  |   2W   |  GP28  microphone, ADC2
+                  GND  |        |  GND
+    SDA left      GP6  |        |  GP27  free, ADC1
+    SCL left      GP7  |        |  GP26  free, ADC0
+    red           GP8  |        |  RUN
+    orange        GP9  |        |  GP22  radio CE
+                  GND  |        |  GND
+    yellow        GP10 |        |  GP21  right OLED SCL
+    green         GP11 |        |  GP20  right OLED SDA
+    blue          GP12 |        |  GP19  radio MOSI
+    free          GP13 |        |  GP18  radio SCK
+                  GND  |        |  GND
+    free pair     GP14 |        |  GP17  radio CSN
+    free pair     GP15 |        |  GP16  radio MISO
+```
+
+The IO pico uses 21 pins and has 5 free: GP13, GP14, GP15, GP26, and GP27. That is 5 buttons, or 1 encoder and 2 buttons, or 2 OLED pairs and 1 button. GP14 with GP15, and GP26 with GP27, are PIO pairs. Both hardware I2C controllers are in use. The display pico uses 19 pins and has 7 free: GP14, GP15, GP16, GP17, GP26, GP27, and GP28. GP16 with GP17 is its free hardware I2C pair. GP26 with GP27 can be a PIO pair, and GP28 is a spare analogue input. Those 7 pins are 7 buttons, or 2 encoders and 1 button, or 3 OLED pairs and 1 button.
+
+The left OLED is the original picture, on top when the two are stacked. It shows the name, the waves, the linear and circular mirror marks, the microphone, and the settings editor. The right OLED is the control miniature, on the bottom. Its icons follow the pattern on the panels, and the yellow band names the action just used. The left encoder opens the pattern list. One click arms it, a turn moves through the names, and the next click commits that name. A second click inside the double-click window opens settings. Intro and `RESET?` are stops on that list. The right encoder flings the picture or runs that pattern's encoder action, and it changes the open setting while settings is showing.
 
 ### Upgrades
 

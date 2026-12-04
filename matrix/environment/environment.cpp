@@ -94,6 +94,16 @@ static bool listening = false;
 static int viscosity = 0;
 static bool mpu_ready = false;
 static bool mpu_tried = false;
+static bool remote_ears = false;
+static float remote_meter = 0.0f;
+static float remote_bands[BANDS] = {};
+static bool remote_beat = false;
+static float remote_xg = 0.0f;
+static float remote_yg = 0.0f;
+static float remote_zg = 0.0f;
+static bool remote_imu = false;
+static float remote_zero_x = 0.0f;
+static float remote_zero_y = 0.0f;
 static uint32_t last_sample_ms = 0;
 static uint32_t last_onset_ms = 0;
 static float caustic_time = 0.0f;
@@ -125,6 +135,14 @@ static float axis_g(int sample, float zero) {
 }
 
 static bool read_tilt(float &tilt_x, float &tilt_y) {
+    if (remote_ears) {
+        if (!remote_imu) {
+            return false;
+        }
+        tilt_x = remote_xg - remote_zero_x;
+        tilt_y = remote_yg - remote_zero_y;
+        return true;
+    }
     // Six accel bytes follow the register. Z is the last pair, perpendicular
     // to the panel, and it does not move the pool.
     uint8_t raw[4];
@@ -560,7 +578,9 @@ bool environment_listening() {
 }
 
 void environment_arm_listen() {
-    ensure_adc();
+    if (!remote_ears) {
+        ensure_adc();
+    }
     listening = true;
     beat_hit = false;
 }
@@ -569,9 +589,68 @@ bool environment_beat_hit() {
     return beat_hit;
 }
 
+void environment_apply_remote(float meter, const float *bands, int count, bool beat, float x_g, float y_g, float z_g, bool imu_ok) {
+    remote_ears = true;
+    if (meter < 0.0f) {
+        meter = 0.0f;
+    } else if (meter > 1.0f) {
+        meter = 1.0f;
+    }
+    remote_meter = meter;
+    for (int i = 0; i < BANDS; ++i) {
+        float level = 0.0f;
+        if (bands != nullptr && i < count) {
+            level = bands[i];
+        }
+        if (level < 0.0f) {
+            level = 0.0f;
+        } else if (level > 1.0f) {
+            level = 1.0f;
+        }
+        remote_bands[i] = level;
+    }
+    if (beat) {
+        remote_beat = true;
+    }
+    remote_xg = x_g;
+    remote_yg = y_g;
+    remote_zg = z_g;
+    remote_imu = imu_ok;
+}
+
 void environment_hear(int dt_ms) {
     beat_hit = false;
     if (dt_ms <= 0) {
+        return;
+    }
+    if (remote_ears) {
+        if (!listening) {
+            heard = 0.0f;
+            meter_level = 0.0f;
+            meter_peak = false;
+            glint = 0.0f;
+            for (int i = 0; i < BANDS; ++i) {
+                band_level[i] = 0.0f;
+            }
+            return;
+        }
+        meter_level = remote_meter;
+        meter_peak = meter_level >= 0.98f;
+        for (int i = 0; i < BANDS; ++i) {
+            band_level[i] = remote_bands[i];
+        }
+        heard = remote_meter;
+        glint = heard;
+        if (remote_beat) {
+            remote_beat = false;
+            beat_hit = true;
+            float watery = 1.0f - thickness();
+            launch_ripple(clampf(remote_meter, 0.4f, 1.0f) * watery);
+            float kicked = 280.0f * watery;
+            if (splash_goal < kicked) {
+                splash_goal = kicked;
+            }
+        }
         return;
     }
     ensure_adc();
@@ -591,6 +670,22 @@ void environment_hear(int dt_ms) {
 
 void environment_toggle_listen() {
     listening = !listening;
+    if (!listening) {
+        meter_level = 0.0f;
+        meter_peak = false;
+        glint = 0.0f;
+        heard = 0.0f;
+        for (int i = 0; i < BANDS; ++i) {
+            band_level[i] = 0.0f;
+        }
+    }
+}
+
+void environment_set_listen(bool on) {
+    if (listening == on) {
+        return;
+    }
+    listening = on;
     if (!listening) {
         meter_level = 0.0f;
         meter_peak = false;
@@ -660,6 +755,15 @@ static bool read_gravity(float &x_g, float &y_g, float &z_g) {
 }
 
 bool environment_gravity(float &x_g, float &y_g, float &z_g) {
+    if (remote_ears) {
+        if (!remote_imu) {
+            return false;
+        }
+        x_g = remote_xg;
+        y_g = remote_yg;
+        z_g = remote_zg;
+        return true;
+    }
     if (!wake_mpu()) {
         return false;
     }
@@ -694,10 +798,15 @@ void environment_start() {
     caustic_time = 0.0f;
     caustic_slide_x = 0.0f;
     caustic_slide_y = 0.0f;
-    if (wake_mpu()) {
+    if (remote_ears) {
+        remote_zero_x = remote_xg;
+        remote_zero_y = remote_yg;
+    } else if (wake_mpu()) {
         capture_zero();
     }
-    ensure_adc();
+    if (!remote_ears) {
+        ensure_adc();
+    }
     last_sample_ms = audio_ms;
     last_onset_ms = 0;
 }
@@ -708,7 +817,7 @@ void environment_draw(uint8_t *frame, uint32_t anim_ms, int dt_ms) {
     if (dt_s > 0.05f) {
         dt_s = 0.05f;
     }
-    if (mpu_ready) {
+    if (remote_ears || mpu_ready) {
         update_gravity();
     }
     environment_hear(dt_ms);

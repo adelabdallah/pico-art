@@ -1899,6 +1899,10 @@ bool solar_orrery_ready() {
     return target == STOP_WIDE && depth < 0.06f && speed < 0.35f;
 }
 
+bool solar_on_orrery() {
+    return target == STOP_WIDE;
+}
+
 void solar_show_orrery() {
     if (target == STOP_WIDE) {
         return;
